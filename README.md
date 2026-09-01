@@ -1,23 +1,24 @@
-
 # ObsidianWall Verdict
 
 **Pre-deployment infrastructure governance.**
-Evaluate Terraform plans against governance policies before deployment executes —
-catching budget overruns, policy violations, and compliance failures
-before they become incidents.
+Evaluate Terraform plans and CloudFormation templates against governance policies
+before deployment executes — catching budget overruns, policy violations, and
+compliance failures before they become incidents.
 
 [![CI](https://github.com/obsidianwall/obsidianwall-verdict/actions/workflows/verdict-ci.yml/badge.svg)](https://github.com/obsidianwall/obsidianwall-verdict/actions/workflows/verdict-ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![obsidianwall.com](https://img.shields.io/badge/platform-obsidianwall.com-5ac4f0.svg)](https://obsidianwall.com)
 
----
+-----
 
 ## What it does
 
-Verdict runs as a CLI command or a GitHub Actions step. It takes a Terraform
-plan and a policy file, evaluates the plan deterministically against the policy
-conditions, and produces a governance decision with a full audit trail.
+Verdict sits between your infrastructure plan and deployment. It takes a
+Terraform plan JSON or CloudFormation template, evaluates it deterministically
+against your governance policies, and produces a decision — with a full
+audit trail, risk score, stakeholder notifications, and explainability
+built in.
 
 ```
 $ verdict evaluate \
@@ -25,26 +26,37 @@ $ verdict evaluate \
     --policy policies/cost/basic_budget.yaml \
     --role  engineer
 
-  policy       basic_budget_verdict
-  condition    budget_check                    ✗ FAILED
-  expression   (current_spend + estimated_cost) <= budget.amount
-  evaluated    (0 + 100) <= 50  →  false
+──────────────────────────────────────────────────────
+ObsidianWall Verdict  ·  basic_budget_verdict
+──────────────────────────────────────────────────────
 
-  risk score   75 / 100  (critical)
-  findings     cost_analysis: 2   topology: 1
-  notified     budget_owner (email)   engineering_lead (slack)
+  ✗  DENY_WITH_OVERRIDE  ·  CRITICAL  ·  Risk 75/100
 
-  decision     DENY_WITH_OVERRIDE
-  override     budget_owner may authorize
-  decision_id  abc3a13b-83d5-4fad-87d8
+  Governance Objective  Maintain cloud spend within approved budget
+  Objective Status      Violated
 
-✗ Deployment blocked by governance policy.
+  Failed Conditions
+    ✗  budget_check
+       Monthly spend cap enforcement
+       (current_spend + estimated_cost) <= budget.amount
+
+  Remediation
+    →  Reduce the estimated infrastructure cost to satisfy the
+       budget constraint, or contact your budget owner to request
+       a budget adjustment or override authorization.
+
+  Override  contact budget_owner, engineering_lead
+
+──────────────────────────────────────────────────────
+  Decision ID  abc3a13b  ·  Full artifact: output/result.json
+  Run  verdict explain abc3a13b  for full reasoning chain
+──────────────────────────────────────────────────────
 ```
 
 No AI guessing. No approximations. Every decision is deterministic,
 reproducible, and attributable to a human-authored policy.
 
----
+-----
 
 ## Quickstart
 
@@ -65,6 +77,8 @@ metadata:
   name: team_budget
   version: "0.1"
   owner: your-team
+  governance_objective:
+    statement: "Maintain cloud spend within approved budget"
 
 spec:
   inputs:
@@ -104,13 +118,17 @@ spec:
 **Evaluate a plan**
 
 ```bash
-# Generate your Terraform plan
+# Terraform
 terraform plan -out=tfplan
 terraform show -json tfplan > terraform_plan.json
-
-# Run governance evaluation
 verdict evaluate \
   --plan   terraform_plan.json \
+  --policy policies/cost/budget.yaml \
+  --role   engineer
+
+# CloudFormation — auto-detected, no --format flag needed
+verdict evaluate \
+  --plan   template.yaml \
   --policy policies/cost/budget.yaml \
   --role   engineer
 ```
@@ -118,11 +136,277 @@ verdict evaluate \
 Verdict returns exit code `0` on ALLOW and non-zero on DENY,
 blocking CI/CD pipelines automatically.
 
----
+-----
+
+## Commands
+
+### verdict evaluate
+
+Evaluate a Terraform plan or CloudFormation template against a governance policy.
+Plan format is auto-detected from file content — no `--format` flag required
+for input detection.
+
+```bash
+verdict evaluate \
+  --plan          terraform_plan.json \
+  --policy        policies/cost/budget.yaml \
+  --role          engineer \
+  --current-spend 30.0
+```
+
+By default, prints a concise human-readable summary to stdout. The full
+artifact is always written to the `--output` file regardless of stdout
+format. For CI/CD pipelines and scripts parsing stdout directly, use
+`--format json`.
+
+|Flag             |Description                                                       |
+|-----------------|------------------------------------------------------------------|
+|`--plan`         |Path to Terraform plan JSON or CloudFormation template (JSON/YAML)|
+|`--policy`       |Path to policy YAML file                                          |
+|`--role`         |Role of the user triggering the deployment                        |
+|`--format`       |Output format for stdout: `text` (default), `json`, or `yaml`     |
+|`--current-spend`|Spend already incurred this month (default: 0.0)                  |
+|`--pricing`      |`table` (default, offline) or `live` (Azure Retail API)           |
+|`--region`       |Cloud region for live pricing (default: eastus)                   |
+|`--output`       |Path to write the audit artifact (default: output/result.json)    |
+
+-----
+
+### verdict explain
+
+Show the full governance reasoning chain for a past decision. Retrieves
+the complete evidence artifact from the local evidence store by decision
+ID — works even if the original `--output` file has since been overwritten.
+
+```bash
+verdict explain <decision_id>
+verdict explain abc3a13b     # short 8-character prefix also works
+```
+
+Shows governance routing (who owns this decision, override availability),
+the full reasoning chain, condition trace, analyzer findings, recommendations,
+and an evidence record with the artifact hash and storage confirmation.
+
+Use `verdict evaluate` for the fast day-to-day decision. Use `verdict explain`
+when you need to understand — or defend — exactly why a decision was made.
+
+-----
+
+### verdict coverage
+
+Map a policy’s conditions to a compliance framework. Reports which framework
+controls are addressed by your policy conditions and which controls are missing.
+
+```bash
+verdict coverage \
+  --policy    policies/ai_governance/basic_ai_governance.yaml \
+  --framework nist_ai_rmf
+```
+
+```
+────────────────────────────────────────────────────────────────
+  ObsidianWall — Compliance Coverage Report
+────────────────────────────────────────────────────────────────
+
+  Policy:     basic_ai_governance_verdict
+  Framework:  NIST AI Risk Management Framework
+  Coverage:   16.7%  (2 of 12 controls)
+
+  Covered Controls
+────────────────────────────────────────────────────────────────
+  ✅  GOVERN-1.1             AI Policies and Procedures
+               → gpu_governance_check
+  ✅  MAP-1.1                AI System Categorization
+               → gpu_governance_check
+
+  Missing Controls
+────────────────────────────────────────────────────────────────
+  ❌  GOVERN-1.2             Accountability for AI Risk
+  ❌  MANAGE-1.1             AI Risk Treatment
+  ...
+
+  10 control(s) not addressed. Add conditions covering the
+  missing areas to improve coverage.
+────────────────────────────────────────────────────────────────
+```
+
+|Flag         |Description                                                |
+|-------------|-----------------------------------------------------------|
+|`--policy`   |Path to policy YAML file                                   |
+|`--framework`|Compliance framework: `hipaa`, `soc2`, `cis`, `nist_ai_rmf`|
+
+**Supported frameworks:**
+
+|Framework    |Controls                                                     |
+|-------------|-------------------------------------------------------------|
+|`hipaa`      |HIPAA Security Rule — Technical and Administrative Safeguards|
+|`soc2`       |SOC 2 Trust Service Criteria                                 |
+|`cis`        |CIS Controls v8                                              |
+|`nist_ai_rmf`|NIST AI Risk Management Framework                            |
+
+-----
+
+### verdict simulate
+
+Evaluate a policy against synthetic context values. No Terraform plan or
+CloudFormation template required. Use this to test policies while writing
+them, calibrate thresholds, onboard teams, or assert expected decisions in CI.
+
+```bash
+verdict simulate \
+  --policy policies/cost/basic_budget.yaml \
+  --set estimated_cost=150
+
+verdict simulate \
+  --policy policies/ai_governance/basic_ai_governance.yaml \
+  --set ai_gpu_workloads=2
+```
+
+```
+────────────────────────────────────────────────────────────────
+  ObsidianWall Verdict — Simulate
+────────────────────────────────────────────────────────────────
+
+  Context
+────────────────────────────────────────────────────────────────
+  ai_gpu_workloads                 2
+
+  Decision
+────────────────────────────────────────────────────────────────
+  🚫  DENY
+
+  Technical Risk:    0/100
+  Governance Risk:   critical
+  Reason:            conditions failed hard deny
+
+────────────────────────────────────────────────────────────────
+```
+
+Technical Risk and Governance Risk are shown as separate dimensions.
+A governance DENY at Technical Risk 0 means a policy condition failed —
+not that infrastructure is misconfigured. Both dimensions are needed
+to understand the full governance picture.
+
+|Flag      |Description                                       |
+|----------|--------------------------------------------------|
+|`--policy`|Path to policy YAML file                          |
+|`--set`   |Set a context key. Repeatable. Format: `key=value`|
+|`--role`  |Role of the user (default: engineer)              |
+|`--output`|Optional path to write simulation result JSON     |
+
+Exit codes: `0` ALLOW or ALLOW_WITH_NOTIFICATION, `1` DENY or DENY_WITH_OVERRIDE.
+
+-----
+
+### verdict sentinel scan
+
+Verify that reality stayed aligned with the governance decision after deployment.
+Compares the current plan state against the previous governance decision and
+reports whether drift has occurred.
+
+```bash
+verdict sentinel scan --plan terraform_plan.json
+```
+
+Outcome types: `no_drift`, `drift_detected`, `compliance_violation`, `budget_overrun`.
+
+-----
+
+### verdict validate
+
+Check that a policy file is valid before using it in an evaluation.
+Useful when writing new policies — catches schema errors immediately
+without needing a plan file.
+
+```bash
+verdict validate --policy policies/cost/budget.yaml
+```
+
+Returns a JSON object with `status: valid` or `status: invalid` and
+the error if the policy fails validation.
+
+-----
+
+### verdict test
+
+Assert that a Terraform plan produces a specific governance decision.
+This is the policy regression testing command — use it to verify
+your policies behave correctly and catch regressions when policies change.
+
+```bash
+verdict test \
+  --plan   terraform_plan.json \
+  --policy policies/cost/budget.yaml \
+  --expect DENY_WITH_OVERRIDE
+```
+
+```
+  ✅ Test passed
+
+  Policy:   policies/cost/budget.yaml
+  Plan:     terraform_plan.json
+  Expected: DENY_WITH_OVERRIDE
+  Actual:   DENY_WITH_OVERRIDE
+```
+
+|Flag       |Description                                       |
+|-----------|--------------------------------------------------|
+|`--plan`   |Path to Terraform plan JSON                       |
+|`--policy` |Path to policy YAML file                          |
+|`--expect` |Expected decision (see governance decisions table)|
+|`--role`   |Role of the user (default: engineer)              |
+|`--verbose`|Show full evaluation output on failure            |
+
+Exit codes: `0` pass, `1` fail, `2` evaluation error.
+
+-----
+
+### verdict audit
+
+Review governance decisions recorded over time. Verdict stores a local
+history of every evaluation by default, and `verdict audit` turns that
+history into a governance report.
+
+Telemetry is **enabled by default**. To disable it, see the
+[Telemetry](#telemetry) section below.
+
+```bash
+verdict audit
+```
+
+```
+────────────────────────────────────────────────────────────────────────
+  ObsidianWall Verdict — Governance Audit
+────────────────────────────────────────────────────────────────────────
+
+  Total evaluations:  12
+  Allowed:            4
+  Denied:             8  (66.7%)
+
+────────────────────────────────────────────────────────────────────────
+  Domain Risk Scores  (average across recorded decisions)
+────────────────────────────────────────────────────────────────────────
+  Cost                      [██████░░░░░░]   50.0/100  medium
+  Network / Topology        [███░░░░░░░░░]   25.0/100  low
+  Architecture              [░░░░░░░░░░░░]    0.0/100  informational
+  Utilization               [░░░░░░░░░░░░]    0.0/100  informational
+```
+
+|Flag        |Description                                     |
+|------------|------------------------------------------------|
+|`--insights`|Include governance insights and recommendations |
+|`--policy`  |Filter to a specific policy name                |
+|`--limit`   |Number of recent decisions to show (default: 50)|
+|`--format`  |`table` (default) or `json`                     |
+
+**Decision history is stored locally at `~/.obsidianwall/decisions.db`.**
+Nothing leaves your machine.
+
+-----
 
 ## GitHub Actions
 
-Add Verdict as a governance gate in your CI/CD pipeline in one step:
+Add Verdict as a governance gate in your CI/CD pipeline:
 
 ```yaml
 # .github/workflows/governance.yml
@@ -130,13 +414,13 @@ name: Infrastructure Governance
 
 on:
   pull_request:
-    paths: ["**.tf", "**.tfvars"]
+    paths: ["**.tf", "**.tfvars", "**.yaml", "**.json"]
 
 jobs:
   governance:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@9f698171ed81b15d1823a05fc7211befd50c8ae0  # v6.0.3
 
       - name: Generate Terraform plan
         run: |
@@ -161,30 +445,24 @@ jobs:
           echo "Severity:   ${{ steps.verdict.outputs.effective_severity }}"
 ```
 
-Verdict posts a governance summary table to the workflow step summary
-on every run. Budget owners and engineering leads receive notifications
-through the channels defined in the policy.
-
 ### Action outputs
 
-| Output | Description |
-|--------|-------------|
-| `decision` | `ALLOW` / `ALLOW_WITH_NOTIFICATION` / `ALLOW_WITH_APPROVAL_REQUIRED` / `DENY_WITH_OVERRIDE` / `DENY` |
-| `conditions_passed` | `true` or `false` |
-| `risk_score` | Integer 0–100 |
-| `effective_severity` | `informational` / `low` / `medium` / `high` / `critical` |
-| `decision_id` | UUID for audit trail correlation |
+|Output              |Description                                                                                         |
+|--------------------|----------------------------------------------------------------------------------------------------|
+|`decision`          |`ALLOW` / `ALLOW_WITH_NOTIFICATION` / `ALLOW_WITH_APPROVAL_REQUIRED` / `DENY_WITH_OVERRIDE` / `DENY`|
+|`conditions_passed` |`true` or `false`                                                                                   |
+|`risk_score`        |Integer 0–100                                                                                       |
+|`effective_severity`|`informational` / `low` / `medium` / `high` / `critical`                                            |
+|`decision_id`       |UUID for audit trail correlation                                                                    |
 
----
+-----
 
 ## How it works
 
-Verdict runs a deterministic evaluation pipeline on every invocation:
-
 ```
-Terraform plan
+Infrastructure plan (Terraform JSON or CloudFormation YAML/JSON)
       ↓
-Context builder       Parses resources, estimates cost
+Translation Layer     Auto-detects format, parses plan, estimates cost
       ↓
 Policy loader         Loads and validates the policy YAML
       ↓
@@ -198,49 +476,51 @@ Risk scorer           Aggregates findings into risk score (0–100)
       ↓
 Decision resolver     5-level governance decision with override routing
       ↓
+Governance objective  Optional: reports whether the policy's declared
+                       organizational objective was upheld or violated
+      ↓
 Explainability        Reasoning chain, trace graph, remediation steps
       ↓
 Notification manifest Stakeholder routing — never dispatched automatically
       ↓
-Audit artifact        Immutable JSON record of the complete evaluation
+Evidence store        Full artifact persisted, retrievable via
+                       verdict explain regardless of --output file state
+      ↓
+Audit artifact         Immutable JSON record of the complete evaluation
 ```
 
 Every stage is deterministic. Analyzers are advisory — they inform
 the risk score but never override the condition evaluation.
 The condition evaluation alone determines the governance decision.
 
-
----
+-----
 
 ## Enforcement modes
 
-| Mode | How | What it blocks |
-|------|-----|----------------|
-| **CI/CD pipeline** | GitHub Actions with `fail_on_deny: true` | `terraform apply` never runs on DENY |
-| **IAM access controls** | Azure Entra ID / AWS IAM restricts engineer credentials to read-only | Direct deployment from local machines impossible |
-| **Standalone manual** | Run `verdict evaluate` before `terraform apply` | Governance guidance, audit trail, budget owner notification |
+|Mode                   |How                                                                 |What it blocks                                             |
+|-----------------------|--------------------------------------------------------------------|-----------------------------------------------------------|
+|**CI/CD pipeline**     |GitHub Actions with `fail_on_deny: true`                            |`terraform apply` never runs on DENY                       |
+|**IAM access controls**|Azure Entra ID / AWS IAM restricts engineer credentials to read-only|Direct deployment from local machines impossible           |
+|**Standalone manual**  |Run `verdict evaluate` before `terraform apply`                     |Governance guidance, audit trail, budget owner notification|
 
 For hard technical enforcement, integrate Verdict into your CI/CD pipeline
-and restrict cloud credentials so only the pipeline's service principal
+and restrict cloud credentials so only the pipeline’s service principal
 can apply infrastructure. Engineers with read-only credentials cannot
 deploy directly even if they skip Verdict locally.
 
-
----
+-----
 
 ## Governance decisions
 
-Verdict produces one of five decisions on every evaluation:
+|Decision                      |Meaning                                              |
+|------------------------------|-----------------------------------------------------|
+|`ALLOW`                       |All conditions passed. Deployment authorized.        |
+|`ALLOW_WITH_NOTIFICATION`     |Conditions passed but stakeholders are notified.     |
+|`ALLOW_WITH_APPROVAL_REQUIRED`|Conditions passed but formal approval is required.   |
+|`DENY_WITH_OVERRIDE`          |Conditions failed. An authorized role may override.  |
+|`DENY`                        |Conditions failed. No override permitted. Hard block.|
 
-| Decision | Meaning |
-|----------|---------|
-| `ALLOW` | All conditions passed. Deployment authorized. |
-| `ALLOW_WITH_NOTIFICATION` | Conditions passed but high severity — stakeholders notified. |
-| `ALLOW_WITH_APPROVAL_REQUIRED` | Conditions passed but formal approval required before deployment. |
-| `DENY_WITH_OVERRIDE` | Conditions failed. An authorized role may override. |
-| `DENY` | Conditions failed. No override permitted. Hard block. |
-
----
+-----
 
 ## Policy DSL
 
@@ -254,10 +534,13 @@ apiVersion: obsidianwall.io/v1     Protocol version
 kind: Policy                        Always Policy for now
 
 metadata:
-  name:        string               Policy identifier
-  version:     string               Semver string
-  owner:       string               Responsible team
-  description: string               Optional description
+  name:                  string     Policy identifier
+  version:               string     Semver string
+  owner:                 string     Responsible team
+  description:           string     Optional description
+  governance_objective:  dict       Optional. The organizational
+                                     outcome this policy exists to
+                                     achieve. See below.
 
 spec:
   inputs:      list[string]         Runtime context keys required
@@ -269,9 +552,40 @@ spec:
   actions:     list[Action]         notify / log actions
 ```
 
-### Condition expressions
+### Governance Objective
 
-Expressions use a restricted grammar — no `eval()`, no dynamic code:
+Optionally declare the organizational outcome a policy exists to achieve.
+Every decision against the policy reports whether that objective was
+**Upheld**, **Violated**, or **Pending Approval**:
+
+```yaml
+metadata:
+  governance_objective:
+    statement: "Maintain cloud spend within approved budget"
+```
+
+Fully optional. Policies without a declared objective work unchanged —
+the field is simply omitted from the decision output.
+
+### Governance domains
+
+Policies declare which governance domain they enforce. Verdict validates
+conditions against the declared domain and rejects mismatches.
+
+|Domain           |What it governs                                            |
+|-----------------|-----------------------------------------------------------|
+|`cost`           |Budget spend enforcement                                   |
+|`security`       |Security posture — open ingress, public storage, encryption|
+|`compliance`     |Tagging, naming, regulatory requirements                   |
+|`resource_limits`|Instance counts, GPU limits, sizing                        |
+|`network`        |Network topology, segmentation, public exposure            |
+|`identity`       |IAM, MFA, privileged access                                |
+|`data_governance`|PII handling, encryption, data residency                   |
+|`resilience`     |Availability, DR, replica counts                           |
+|`ai_governance`  |AI system controls, model provenance, GPU workloads        |
+|`composite`      |Coordinates multiple domains in one policy                 |
+
+### Condition expressions
 
 ```yaml
 conditions:
@@ -279,20 +593,22 @@ conditions:
     expression: "(current_spend + estimated_cost) <= budget.amount"
     description: "Monthly spend must not exceed budget"
 
-  - id: instance_size_check
-    expression: "estimated_cost <= max_instance_cost"
-    description: "No single instance may exceed cost threshold"
+  - id: no_open_ingress
+    expression: "open_ingress_rules <= security.max_open_ingress_rules"
+    description: "No unrestricted inbound rules permitted"
 ```
 
 Supported operators: `<=`, `>=`, `<`, `>`, `==`
 Supported arithmetic: `+`
 Context resolution: dot-notation for nested parameters (`budget.amount`)
 
----
+-----
 
 ## Audit artifact
 
-Every evaluation produces a complete audit artifact:
+Every evaluation produces a complete audit artifact, always written to
+the `--output` file (default: `output/result.json`) regardless of the
+`--format` chosen for stdout:
 
 ```json
 {
@@ -304,6 +620,10 @@ Every evaluation produces a complete audit artifact:
   "override_required":  false,
   "conditions_passed":  false,
   "effective_severity": "critical",
+  "governance_objective": {
+    "statement": "Maintain cloud spend within approved budget",
+    "status":    "Violated"
+  },
   "risk_summary": {
     "overall_risk_score":    75,
     "risk_severity":         "critical",
@@ -320,10 +640,11 @@ Every evaluation produces a complete audit artifact:
 }
 ```
 
-The artifact is written to `output/result.json` and printed to stdout.
-It is suitable for storage in an audit log, S3 bucket, or compliance system.
+Use `--format json` on `verdict evaluate` to print this full artifact
+to stdout, or `verdict explain <decision_id>` to view it as an organized,
+human-readable report retrieved from the local evidence store.
 
----
+-----
 
 ## Doctrine
 
@@ -349,7 +670,7 @@ engine, and explainability pipeline all use intelligence to inform the
 governance process. The boundary is authority: intelligence informs,
 policy governs.
 
----
+-----
 
 ## Architecture
 
@@ -362,11 +683,15 @@ assurance platform.
 │                                                     │
 │  engine/       deterministic evaluation pipeline    │
 │  schemas/      policy DSL and typed contracts       │
-│  context/      Terraform plan parsing               │
+│  context/      Translation Layer (Terraform +       │
+│                CloudFormation auto-detection)        │
+│  telemetry/    local decision history + evidence    │
+│                store (SQLite)                       │
+│  renderers/    output rendering (text/json/yaml)    │
 │  audit/        structured audit logging             │
 │  cli/          command-line interface               │
 └─────────────────────────────────────────────────────┘
-         ↓ telemetry (opt-in, anonymous)
+         ↓ telemetry (opt-out, local SQLite)
 ┌─────────────────────────────────────────────────────┐
 │  Intelligence Layer  (future — private)             │
 │                                                     │
@@ -387,67 +712,91 @@ assurance platform.
 └─────────────────────────────────────────────────────┘
 ```
 
----
+-----
+
+## Telemetry
+
+Telemetry is **enabled by default** (opt-out model). Verdict records
+governance decisions to a local SQLite database at
+`~/.obsidianwall/decisions.db`. Nothing is sent anywhere remotely in
+this version.
+
+**To disable telemetry:**
+
+```bash
+export OW_HISTORY_ENABLED=false
+```
+
+**What is stored:**
+
+- Decision outcomes, risk scores, policy names
+- Which conditions passed and which failed
+- Override and approval events
+- A SHA-256 hash of the policy file contents (portable across
+  machines — never the policy contents themselves)
+- A high-level governance family classification (e.g. `cost_governance`,
+  `security_compliance`) — what kind of governance intent is being
+  enforced, not which file was used
+- The full governance artifact, stored separately in a local evidence
+  store — this is what powers `verdict explain`
+
+**What is never stored:**
+
+- Plan contents or resource configurations
+- Cost amounts or budget values
+- Resource names or identifiers
+- Organization or team identifiers
+- Policy file contents
+
+A one-time disclosure notice is shown on first invocation of any
+`verdict` command, confirming telemetry status and how to disable it.
+
+Telemetry powers `verdict audit` and `verdict explain`. Disabling it
+means both commands have no data to read.
+
+-----
 
 ## Development
 
-**Requirements:** Python 3.13+, Git
+**Requirements:** Python 3.11+, Git
 
 ```bash
 git clone https://github.com/obsidianwall/obsidianwall-verdict
 cd obsidianwall-verdict
-
-pip install -r requirements.txt
+pip install -e ".[dev]"
 
 # Run the full test suite
 pytest tests/ -v
 
 # Run a sample evaluation
 verdict evaluate \
-  --plan  samples/terraform_plan.json \
+  --plan   samples/terraform_plan.json \
   --policy policies/cost/basic_budget.yaml \
-  --role  engineer
+  --role   engineer
 ```
 
-**Test suite:** 101 tests — unit, integration, and pipeline.
+**Test suite:** 823+ tests — unit and integration.
 
 ```bash
-pytest tests/unit/        # 82 tests
-pytest tests/integration/ # 11 tests
-pytest tests/             # 101 tests
+pytest tests/unit/        # unit tests
+pytest tests/integration/ # integration tests
+pytest tests/             # full suite
 ```
 
----
+**Policy examples** are in `policies/` organized by governance domain:
 
-## Policy examples
-
-Sample policies are in `policies/cost/`:
-
-| Policy | Enforcement | Use case |
-|--------|------------|---------|
-| `basic_budget.yaml` | Soft — override available | Engineering teams with budget owner oversight |
-| `strict_budget.yaml` | Hard — dual approval required | Production environments, finance-controlled budgets |
-
----
-
-## Telemetry
-
-Verdict collects anonymous usage telemetry to improve the optimization
-catalog and governance intelligence. Telemetry is **opt-in** and
-**disabled by default**.
-
-```bash
-# Enable in .env
-OW_TELEMETRY_ENABLED=true
+```
+policies/
+  cost/           budget enforcement
+  security/       security posture
+  compliance/     tagging and regulatory
+  network/        topology and exposure
+  identity/       IAM and Zero Trust
+  ai_governance/  AI system controls
+  composite/      multi-domain coordination
 ```
 
-What is collected: evaluation counts, resource type distributions,
-decision outcomes, condition failure patterns.
-
-What is **never** collected: plan contents, cost amounts,
-resource names, organization identifiers, policy file contents.
-
----
+-----
 
 ## License
 
@@ -460,11 +809,11 @@ commercial or non-commercial. Attribution required.
 Built on ObsidianWall — the programmable assurance platform.
 [obsidianwall.com](https://obsidianwall.com)
 
----
+-----
 
 ## Built by
 
 Aisha I. — [obsidianwall.com](https://obsidianwall.com)
 
-> *"Organizations that design for programmable assurance now
-> will not need to retrofit later."*
+> *“Organizations that design for programmable assurance now
+> will not need to retrofit later.”*

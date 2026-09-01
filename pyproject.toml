@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "obsidianwall-verdict"
-version = "0.2.2"
+version = "0.5.2"
 description = "A deterministic pre-deployment infrastructure governance engine"
 readme = "README.md"
 license =  "Apache-2.0"
@@ -39,9 +39,9 @@ classifiers = [
 dependencies = [
     "pydantic>=2.0",
     "pyyaml>=6.0",
-    "click>=8.0",
     "typer>=0.9",
     "python-json-logger>=2.0",
+    "requests>=2.28",
 ]
 
 [project.optional-dependencies]
@@ -71,12 +71,18 @@ include = [
     "cli*",
     "context*",
     "scripts*",
+    "telemetry*",
+    "notifications*",
+    "renderers*",
 ]
 exclude = [
     "tests*",
     "output*",
     "samples*",
 ]
+
+[tool.setuptools.package-data]
+"*" = ["*.yaml", "*.yml", "*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

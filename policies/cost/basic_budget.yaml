@@ -18,8 +18,12 @@ metadata:
   version: "0.2"
   owner: team-alpha
   description: "Prevents infrastructure spend overruns with accountable governance routing"
+  governance_objective:
+    statement: "Maintain cloud spend within approved budget"
 
 spec:
+  
+  policy_type: cost
 
   inputs:
     - estimated_cost
